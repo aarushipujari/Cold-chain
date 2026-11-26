@@ -14,6 +14,7 @@ os.environ["FLASK_SKIP_DOTENV"] = "1"
 
 import json
 import math
+import re
 from datetime import datetime
 import numpy as np
 import pandas as pd
@@ -186,12 +187,90 @@ def calculate_mkt(temps_c, delta_h=83140.0):
 
 
 def load_scenario_df(scenario_name):
-    path = os.path.join(os.path.dirname(__file__), "datasets", f"{scenario_name}.csv")
-    if os.path.exists(path):
-        return pd.read_csv(path)
-    if scenario_name == "live_log" and os.path.exists("cold_chain_log.csv"):
-        return pd.read_csv("cold_chain_log.csv")
-    return None
+    if scenario_name == "live_log":
+        path = os.path.join(os.path.dirname(__file__), "cold_chain_log.csv")
+    else:
+        path = os.path.join(os.path.dirname(__file__), "datasets", f"{scenario_name}.csv")
+
+    if not os.path.exists(path):
+        return None
+
+    if scenario_name == "live_log":
+        # Robust parsing for cold_chain_log.csv:
+        # Handles mixed row lengths (older 9-column vs newer 10-column formats) without dropping rows.
+        rows = []
+        with open(path, "r", encoding="cp1252", errors="replace") as f:
+            for line in f:
+                line = line.strip()
+                if not line:
+                    continue
+                parts = [p.strip() for p in line.split(",")]
+                if parts[0] == "Timestamp" or "Time_Elapsed" in parts:
+                    continue
+                if len(parts) >= 5:
+                    rows.append(parts)
+
+        if not rows:
+            return None
+
+        # Automatically isolate the active / latest live hardware session.
+        # A new session starts whenever elapsed time resets to ~00m 00s - 00m 05s.
+        start_pattern = re.compile(r"^00m 0[0-5]s")
+        session_start_idx = 0
+        for i, r in enumerate(rows):
+            if len(r) > 1 and start_pattern.match(r[1]):
+                session_start_idx = i
+
+        # If the latest session has at least 5 rows, use it; otherwise fallback to recent tail
+        if len(rows) - session_start_idx >= 5:
+            active_rows = rows[session_start_idx:]
+        else:
+            active_rows = rows[-250:]
+
+        col_names = [
+            "timestamp", "time_elapsed", "temp_top_c", "temp_core_c", "temp_pack_c",
+            "arrhenius_factor", "equiv_hours", "stability_pct", "status_label", "sample_quality"
+        ]
+        parsed_data = []
+        for r in active_rows:
+            padded = r + [""] * (10 - len(r))
+            parsed_data.append(padded[:10])
+
+        import pandas as pd
+        df = pd.DataFrame(parsed_data, columns=col_names)
+        for col in ["temp_top_c", "temp_core_c", "temp_pack_c"]:
+            df[col] = pd.to_numeric(df[col], errors="coerce")
+        df = df.dropna(subset=["temp_top_c", "temp_core_c", "temp_pack_c"]).reset_index(drop=True)
+
+        # Remove disconnected-sensor sentinels and DS18B20's 85°C power-on value
+        valid_sensor_rows = df[["temp_top_c", "temp_core_c", "temp_pack_c"]].apply(
+            lambda values: values.between(-55.0, 125.0) & (values != 85.0)
+        ).all(axis=1)
+        df = df.loc[valid_sensor_rows].reset_index(drop=True)
+        return df if not df.empty else None
+
+    # Static simulation datasets
+    import pandas as pd
+    df = pd.read_csv(path, encoding="utf-8", engine="python", on_bad_lines="skip")
+    col_map = {
+        "Timestamp": "timestamp",
+        "Temp_Top_C": "temp_top_c",
+        "Temp_Core_C": "temp_core_c",
+        "Temp_Pack_C": "temp_pack_c",
+        "Status": "status_label",
+    }
+    df.rename(columns=col_map, inplace=True)
+    required = {"temp_top_c", "temp_core_c", "temp_pack_c"}
+    if not required.issubset(df.columns):
+        return None
+    for column in required:
+        df[column] = pd.to_numeric(df[column], errors="coerce")
+    df = df.dropna(subset=list(required)).reset_index(drop=True)
+    valid_sensor_rows = df[list(required)].apply(
+        lambda values: values.between(-55.0, 125.0) & (values != 85.0)
+    ).all(axis=1)
+    df = df.loc[valid_sensor_rows].reset_index(drop=True)
+    return df if not df.empty else None
 
 
 @app.route('/')
@@ -217,7 +296,10 @@ def get_telemetry():
         return jsonify({"error": "No data available"})
 
     total_len = len(df)
-    active_len = max(10, int(total_len * (scrub_pct / 100.0)))
+    if scenario == "live_log" and scrub_pct >= 95.0:
+        active_len = total_len
+    else:
+        active_len = max(5, int(total_len * (scrub_pct / 100.0)))
     sub_df = df.iloc[:active_len].copy()
 
     # Base baseline for delta comparison
@@ -267,7 +349,10 @@ def get_telemetry():
 
     # Downsample history to 50 points for smooth Chart.js rendering
     step = max(1, len(sub_df) // 50)
-    chart_df = sub_df.iloc[::step]
+    chart_indices = list(range(0, len(sub_df), step))
+    if chart_indices[-1] != len(sub_df) - 1:
+        chart_indices.append(len(sub_df) - 1)
+    chart_df = sub_df.iloc[chart_indices]
     labels = [str(i) for i in range(len(chart_df))]
 
     # Safety Classification & PQS Verdict
@@ -341,7 +426,10 @@ def get_telemetry():
 @app.route('/api/export_csv', methods=['GET'])
 def export_csv():
     scenario = request.args.get('scenario', 'last_mile_outreach')
-    path = os.path.join(os.path.dirname(__file__), "datasets", f"{scenario}.csv")
+    if scenario == "live_log":
+        path = os.path.join(os.path.dirname(__file__), "cold_chain_log.csv")
+    else:
+        path = os.path.join(os.path.dirname(__file__), "datasets", f"{scenario}.csv")
     if os.path.exists(path):
         return send_file(path, as_attachment=True, download_name=f"cold_chain_{scenario}.csv")
     return jsonify({"error": "File not found"}), 404
@@ -350,4 +438,4 @@ def export_csv():
 if __name__ == '__main__':
     port = int(os.environ.get('PORT', 5000))
     print(f"[*] Starting Enhanced Cold-Chain Flask Dashboard on http://127.0.0.1:{port}")
-    app.run(host='0.0.0.0', port=port, debug=False, load_dotenv=False)
+    app.run(host='0.0.0.0', port=port, debug=True, load_dotenv=False)

@@ -30,12 +30,25 @@ float valid_pack = NAN;
 
 // 1. REJECT INVALID READINGS BEFORE CALCULATION
 bool readAndValidateSensor(const byte addr[8], float &outputTemp, float lastValid) {
-  byte data[9];
-  ds.reset();
-  ds.select(addr);
-  ds.write(0xBE); // Read Scratchpad
+  // Step 1: Presence pulse check (Returns 0 if bus is shorted to GND or floating without pull-up)
+  if (!ds.reset()) {
+    return false;
+  }
 
-  for (int i = 0; i < 9; i++) data[i] = ds.read();
+  ds.select(addr);
+  ds.write(0xBE); // Read Scratchpad command
+
+  byte data[9];
+  for (int i = 0; i < 9; i++) {
+    data[i] = ds.read();
+  }
+
+  // Step 2: Reject Dead-Bus All-Zeroes Glitch
+  // In Dallas 1-Wire, CRC8(0,0,0,0,0,0,0,0) == 0, creating a false-valid 0.00°C read on a dead bus.
+  // In a real DS18B20 scratchpad, config byte (data[4]) is never 0x00.
+  if (data[0] == 0 && data[1] == 0 && data[4] == 0 && data[8] == 0) {
+    return false;
+  }
 
   // Condition A: CRC8 checksum verification
   if (OneWire::crc8(data, 8) != data[8]) {
@@ -112,7 +125,7 @@ void loop() {
   float dt_hours = (float)(now - lastSampleTime) / 3600000.0;
   lastSampleTime = now;
 
-  // 2. ONLY INTEGRATE VALID DATA INTO STABILITY INDEX!
+  // 3. ONLY INTEGRATE VALID DATA INTO STABILITY INDEX!
   float accelFactor = 1.0;
   if (ok2) {
     accelFactor = calculateArrheniusRate(valid_core);
@@ -124,18 +137,18 @@ void loop() {
     accelFactor = calculateArrheniusRate(valid_core);
   }
 
-  // 3. Cold-Chain Safety Classification
+  // 4. Cold-Chain Safety Classification
   String status = "NORMAL (2°C - 8°C)";
   float core_disp = isnan(valid_core) ? 4.0 : valid_core;
-  if (core_disp < 0.0) {
-    status = "CRITICAL: FREEZING HAZARD (< 0°C)";
+  if (core_disp <= 0.0) {
+    status = "CRITICAL: FREEZING HAZARD (<= 0°C)";
   } else if (core_disp > 8.0 && core_disp <= 20.0) {
     status = "WARNING: MILD EXCURSION (8°C - 20°C)";
   } else if (core_disp > 20.0) {
     status = "ALERT: SEVERE THERMAL EXCURSION (> 20°C)";
   }
 
-  // 4. Output formatted data block
+  // 5. Output formatted data block
   unsigned long totalSeconds = now / 1000;
   int mins = totalSeconds / 60;
   int secs = totalSeconds % 60;

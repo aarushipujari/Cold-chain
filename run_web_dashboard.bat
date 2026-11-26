@@ -7,5 +7,5 @@ echo ========================================================
 echo.
 echo Opening interactive dashboard in your browser...
 echo.
-"C:\Users\aarus\AppData\Local\Programs\Python\Python310\python.exe" -m streamlit run app.py
+python -m streamlit run app.py
 pause

@@ -10,5 +10,5 @@ echo.
 echo Opening http://127.0.0.1:5000 in your browser...
 echo.
 start http://127.0.0.1:5000
-"C:\Users\aarus\AppData\Local\Programs\Python\Python310\python.exe" flask_app.py
+python flask_app.py
 pause

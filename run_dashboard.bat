@@ -7,5 +7,5 @@ echo ========================================================
 echo.
 echo NOTE: Make sure the Arduino IDE Serial Monitor is CLOSED!
 echo.
-"C:\Users\aarus\AppData\Local\Programs\Python\Python310\python.exe" dashboard.py
+python dashboard.py
 pause

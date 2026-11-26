@@ -42,3 +42,13 @@ Desktop/PROJECTS/cold-chain/
 1. **Close the Serial Monitor in Arduino IDE** (frees up COM3).
 2. **Double-click `run_dashboard.bat`** (or run `python dashboard.py`).
 3. The live graphical window will open and stream live curves while saving data to `cold_chain_log.csv`.
+
+### Show ESP32 readings in the Flask dashboard's Playback Live Log
+
+1. Upload the DS18B20 temperature-reading sketch to the ESP32 and set its serial speed to **115200 baud**.
+2. Close Arduino IDE's Serial Monitor so the logger can use COM3.
+3. In one terminal, run `python serial_logger.py --port COM3`. Keep it running; it appends completed three-sensor readings to `cold_chain_log.csv`.
+4. In another terminal, run `run_flask.bat` and open the dashboard URL it prints.
+5. Choose **Playback Live Log**. The dashboard opens at the newest reading and refreshes every two seconds. Use the scrubber or play button to review logged history.
+
+The logger expects serial lines in the format printed by the DS18B20 test sketch (`Sensor 1 ... Temperature: ... °C`, through Sensor 3). Its scan order maps Sensor 1 to Top, Sensor 2 to Payload Core, and Sensor 3 to Ice Pack / Base. If Python reports that `serial` is missing, install PySerial with `python -m pip install pyserial`.
