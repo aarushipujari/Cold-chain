@@ -21,7 +21,7 @@ import pandas as pd
 from flask import Flask, render_template, jsonify, request, send_file
 
 # Import local modules
-from vaccine_profiles import VACCINE_DATABASE, calculate_arrhenius_factor
+from vaccine_profiles import VACCINE_DATABASE, calculate_arrhenius_factor, get_vaccine_profile
 from ai_model import ColdChainAI
 
 app = Flask(__name__)
@@ -188,7 +188,7 @@ def calculate_mkt(temps_c, delta_h=83140.0):
 
 def load_scenario_df(scenario_name):
     if scenario_name == "live_log":
-        path = os.path.join(os.path.dirname(__file__), "cold_chain_log.csv")
+        path = os.path.join(os.path.dirname(__file__), "live_hardware_stream.csv") if os.path.exists("live_hardware_stream.csv") else os.path.join(os.path.dirname(__file__), "cold_chain_log.csv")
     else:
         path = os.path.join(os.path.dirname(__file__), "datasets", f"{scenario_name}.csv")
 
@@ -196,7 +196,7 @@ def load_scenario_df(scenario_name):
         return None
 
     if scenario_name == "live_log":
-        # Robust parsing for cold_chain_log.csv:
+        # Robust parsing for cold_chain_log.csv / live_hardware_stream.csv:
         # Handles mixed row lengths (older 9-column vs newer 10-column formats) without dropping rows.
         rows = []
         with open(path, "r", encoding="cp1252", errors="replace") as f:
@@ -236,7 +236,6 @@ def load_scenario_df(scenario_name):
             padded = r + [""] * (10 - len(r))
             parsed_data.append(padded[:10])
 
-        import pandas as pd
         df = pd.DataFrame(parsed_data, columns=col_names)
         for col in ["temp_top_c", "temp_core_c", "temp_pack_c"]:
             df[col] = pd.to_numeric(df[col], errors="coerce")
@@ -247,10 +246,11 @@ def load_scenario_df(scenario_name):
             lambda values: values.between(-55.0, 125.0) & (values != 85.0)
         ).all(axis=1)
         df = df.loc[valid_sensor_rows].reset_index(drop=True)
+        if not df.empty and "thermal_gradient" not in df.columns:
+            df["thermal_gradient"] = (df["temp_top_c"] - df["temp_pack_c"]).abs().round(2)
         return df if not df.empty else None
 
     # Static simulation datasets
-    import pandas as pd
     df = pd.read_csv(path, encoding="utf-8", engine="python", on_bad_lines="skip")
     col_map = {
         "Timestamp": "timestamp",
@@ -289,7 +289,7 @@ def get_telemetry():
     ambient_override = request.args.get('ambient', None)
     lid_override = (request.args.get('lid_open', 'false').lower() == 'true')
 
-    profile = VACCINE_DATABASE.get(vaccine, VACCINE_DATABASE["Hepatitis B Vaccine (Recombinant)"])
+    profile = get_vaccine_profile(vaccine)
     df = load_scenario_df(scenario)
 
     if df is None or len(df) == 0:
